@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="lt">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Euro Bėgikas</title>
+  <meta name="theme-color" content="#0b1230">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="assets/coin.png">
+  <style>
+    :root{
+      --bg:#0b1230; --fg:#eaf2ff; --muted:#9fb4d6; --accent:#2fd0ff; --ok:#34e6a0; --warn:#ffd24d;
+    }
+    *{box-sizing:border-box; -webkit-tap-highlight-color: transparent}
+    html,body{margin:0; height:100%; overflow:hidden; font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; color:var(--fg); background:var(--bg)}
+    #wrap{position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background: radial-gradient(1000px 700px at 60% -10%, #1b3a86, #0b1230)}
+    canvas{width:100vw; height:100vh; image-rendering:auto}
+    .ui{position:fixed; left:0; right:0; top:0; display:flex; justify-content:space-between; padding:10px 14px; pointer-events:none}
+    .pill{background:rgba(0,0,0,.35); border:1px solid rgba(255,255,255,.18); padding:8px 12px; border-radius:999px; font-weight:800; backdrop-filter: blur(10px)}
+    .buttons{position:fixed; bottom:18px; left:0; right:0; display:flex; gap:12px; justify-content:center}
+    .btn{pointer-events:auto; border:1px solid rgba(255,255,255,.2); background:linear-gradient(180deg, rgba(255,255,255,.08), rgba(255,255,255,.02)); color:var(--fg);
+      padding:16px 18px; border-radius:16px; font-weight:900; min-width:120px; box-shadow:0 10px 30px rgba(0,0,0,.4)}
+    .btn:active{transform:translateY(2px)}
+    .title{position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:18px; text-align:center; padding:18px}
+    h1{margin:0; font-size: clamp(28px, 7vw, 56px); letter-spacing:.5px; text-shadow:0 8px 28px rgba(0,0,0,.45)}
+    .subtitle{color:var(--muted)}
+    .hidden{display:none}
+    .big{font-size: clamp(18px,4.5vw,24px)}
+    .shake{animation:shake .25s cubic-bezier(.2,.7,.2,1)}
+    @keyframes shake{ 0%{transform:translateX(0)} 20%{transform:translateX(-6px)} 50%{transform:translateX(5px)} 80%{transform:translateX(-3px)} 100%{transform:translateX(0)} }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <canvas id="c"></canvas>
+    <div class="ui">
+      <div class="pill" id="score">€0</div>
+      <div class="pill" id="city">Vilnius</div>
+    </div>
+    <div class="buttons">
+      <button class="btn" id="left">◀️</button>
+      <button class="btn" id="jump">⬆️</button>
+      <button class="btn" id="right">▶️</button>
+    </div>
+    <div class="title" id="menu">
+      <h1>EURO BĖGIKAS</h1>
+      <div class="subtitle big">Bėk per Europą, rink eurus, venk infliacijos bombų.</div>
+      <button class="btn big" id="start">Start</button>
+      <div class="subtitle">Valdymas: rodyklės arba ekraniniai mygtukai. Dukart tap ant šuolio daro dvigubą šuolį.</div>
+      <div class="subtitle">Geriausias rezultatas: <b id="best">€0</b></div>
+    </div>
+  </div>
+
+<script>
+const W=innerWidth, H=innerHeight;
+const canvas=document.getElementById('c');
+const ctx=canvas.getContext('2d');
+canvas.width=W; canvas.height=H;
+
+const scoreEl = document.getElementById('score');
+const cityEl  = document.getElementById('city');
+const menuEl  = document.getElementById('menu');
+const bestEl  = document.getElementById('best');
+
+let skylineImg = new Image(); skylineImg.src='assets/skyline.png';
+let coinImg    = new Image(); coinImg.src='assets/coin.png';
+let bombImg    = new Image(); bombImg.src='assets/bomb.png';
+
+// Lanes: left, mid, right
+const lanes=[W*0.28, W*0.5, W*0.72];
+const groundY = H*0.8;
+
+let t=0, running=false, score=0, best=+localStorage.getItem('euro_best')||0, speed=5, cityIndex=0;
+bestEl.textContent = '€'+best.toLocaleString();
+
+const cities=["Vilnius","Warszawa","Berlin","Paris","Roma","Madrid","Lisboa","Praha","Wien","Athina","Helsinki","Oslo","København","Bruxelles","Amsterdam","Dublin","Tallinn","Rīga","Budapest"];
+function nextCity(){ cityIndex=(cityIndex+1)%cities.length; cityEl.textContent=cities[cityIndex]; }
+
+// Player
+const player = {
+  x: lanes[1], y: groundY, vy:0, lane:1, w:60, h:80, onGround:true, jumps:0,
+  spritePhase:0
+};
+
+// Particles for flair
+const parts=[];
+function spawnPart(x,y,kind){
+  parts.push({x,y, vx:(Math.random()-.5)*2, vy:-Math.random()*2-1, life:1, kind});
+}
+
+// Obstacles and coins
+const objs=[];
+function spawn(){
+  const lane = Math.floor(Math.random()*3);
+  const type = Math.random()<0.7?'coin':'bomb';
+  const x = lanes[lane];
+  const y = groundY - (type==='coin'?100:70);
+  objs.push({type, x, y, passed:false});
+}
+
+let spawnTimer=0, cityTimer=0;
+function reset(){
+  objs.length=0; parts.length=0;
+  score=0; speed=6; t=0; spawnTimer=0; cityTimer=0;
+  player.x=lanes[1]; player.lane=1; player.y=groundY; player.vy=0; player.onGround=true; player.jumps=0;
+  cityIndex = 0; cityEl.textContent=cities[0];
+}
+
+// Controls
+function moveLane(dir){
+  player.lane = Math.max(0, Math.min(2, player.lane+dir));
+  player.x = lanes[player.lane];
+}
+function jump(){
+  if (player.onGround || player.jumps<2){
+    player.vy = -14; player.onGround=false; player.jumps++;
+  }
+}
+
+document.getElementById('left').addEventListener('click',()=>moveLane(-1));
+document.getElementById('right').addEventListener('click',()=>moveLane(1));
+let lastJump=0;
+document.getElementById('jump').addEventListener('click',()=>{
+  const now=performance.now();
+  if (now-lastJump<280) jump();
+  else { lastJump=now; jump(); }
+});
+
+addEventListener('keydown',e=>{
+  if (e.key==='ArrowLeft') moveLane(-1);
+  if (e.key==='ArrowRight') moveLane(1);
+  if (e.key==='ArrowUp' || e.key===' ') jump();
+  if (!running && e.key==='Enter') start();
+},{passive:true});
+
+document.getElementById('start').onclick=()=>start();
+
+function start(){
+  reset(); running=true; menuEl.classList.add('hidden');
+}
+
+function gameOver(){
+  running=false;
+  document.body.classList.add('shake');
+  setTimeout(()=>document.body.classList.remove('shake'), 260);
+  if (score>best){ best=score; localStorage.setItem('euro_best', best); }
+  bestEl.textContent='€'+best.toLocaleString();
+  menuEl.querySelector('h1').textContent='ŽAIDIMAS BAIGTAS';
+  menuEl.querySelector('.subtitle.big').textContent='Rezultatas: €'+score.toLocaleString();
+  menuEl.classList.remove('hidden');
+}
+
+function drawBackground(){
+  // parallax skyline scrolling
+  const scroll = (t*speed*0.4)%skylineImg.width;
+  for (let i=-1;i<Math.ceil(W/skylineImg.width)+1;i++){
+    ctx.drawImage(skylineImg, -scroll + i*skylineImg.width, 0, skylineImg.width, H);
+  }
+  // roads
+  ctx.fillStyle='rgba(0,0,0,.25)';
+  ctx.fillRect(0, groundY+20, W, H);
+  for(let i=0;i<3;i++){
+    ctx.fillStyle='rgba(255,255,255,.2)';
+    ctx.fillRect(lanes[i]-2, groundY-120, 4, 140);
+  }
+}
+
+function drawPlayer(){
+  // body with simple animation
+  const p=player;
+  const phase = Math.sin(t*0.2)*6;
+  ctx.save();
+  ctx.translate(p.x, p.y);
+  ctx.beginPath();
+  // legs
+  ctx.fillStyle='#2fd0ff';
+  ctx.fillRect(-12, 10+phase, 10, 36);
+  ctx.fillRect(2, 10-phase, 10, 36);
+  // body
+  ctx.fillStyle='#eaf2ff';
+  ctx.fillRect(-14, -30, 28, 40);
+  // head
+  ctx.fillStyle='#ffd24d';
+  ctx.beginPath(); ctx.arc(0,-40,14,0,Math.PI*2); ctx.fill();
+  // glow
+  ctx.globalAlpha=0.15; ctx.fillStyle='#2fd0ff';
+  ctx.beginPath(); ctx.arc(0,-10,40,0,Math.PI*2); ctx.fill(); ctx.globalAlpha=1;
+  ctx.restore();
+}
+
+function drawObjects(){
+  for(const o of objs){
+    const y=o.y;
+    if (o.type==='coin'){
+      const s = 50 + Math.sin(t*0.4 + o.x*0.01)*4;
+      ctx.drawImage(coinImg, o.x - s/2, y - s/2, s, s);
+    } else {
+      const s=64;
+      ctx.drawImage(bombImg, o.x - s/2, y - s/2, s, s);
+    }
+  }
+}
+
+function drawParticles(){
+  for(const p of parts){
+    p.x += p.vx; p.y += p.vy; p.vy += 0.05; p.life -= 0.02;
+  }
+  for(let i=parts.length-1;i>=0;i--){
+    if (parts[i].life<=0) parts.splice(i,1);
+  }
+  for(const p of parts){
+    ctx.globalAlpha = Math.max(0,p.life);
+    if (p.kind==='coin') { ctx.drawImage(coinImg, p.x-10, p.y-10, 20, 20); }
+    else { ctx.fillStyle='#ff6b6b'; ctx.fillRect(p.x-2, p.y-2, 4, 4); }
+    ctx.globalAlpha = 1;
+  }
+}
+
+function update(){
+  t++;
+  // gravity
+  player.vy += 0.8;
+  player.y += player.vy;
+  if (player.y >= groundY){
+    player.y = groundY; player.vy=0; player.onGround=true; player.jumps=0;
+  }
+  // spawn pacing
+  spawnTimer -= 1;
+  if (spawnTimer<=0){
+    spawn(); spawnTimer = Math.max(40, 100 - Math.floor(score/50));
+  }
+  // move objects toward player
+  for(const o of objs){ o.y += speed; }
+  // cleanup passed
+  for (let i=objs.length-1;i>=0;i--){
+    if (objs[i].y > H+100) objs.splice(i,1);
+  }
+  // collisions
+  for (let i=objs.length-1;i>=0;i--){
+    const o=objs[i];
+    if (Math.abs(o.x - player.x) < 40 && Math.abs(o.y - player.y) < 40){
+      if (o.type==='coin'){
+        score += 10; scoreEl.textContent='€'+score.toLocaleString();
+        for(let k=0;k<10;k++) spawnPart(o.x,o.y,'coin');
+        objs.splice(i,1);
+      } else {
+        // bomb hit
+        for(let k=0;k<24;k++) spawnPart(player.x,player.y,'hit');
+        gameOver();
+        return;
+      }
+    }
+  }
+  // speed up and city change
+  if (t%300===0){ speed += 0.6; }
+  cityTimer++;
+  if (cityTimer>600){ cityTimer=0; nextCity(); }
+}
+
+function loop(){
+  ctx.clearRect(0,0,W,H);
+  drawBackground();
+  drawObjects();
+  drawPlayer();
+  drawParticles();
+  if (running){ update(); }
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
